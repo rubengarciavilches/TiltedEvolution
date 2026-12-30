@@ -5,6 +5,7 @@ on:
   push:
     branches:
       - master
+      - try-build
   workflow_call:
     inputs:
       build-mode:
