@@ -12,6 +12,7 @@
 #include <Messages/CharacterSpawnRequest.h>
 #include <Messages/PlayerRespawnRequest.h>
 #include <Messages/NotifyInventoryChanges.h>
+#include <Messages/NotifyRemoveCharacter.h>
 #include <Messages/NotifyPlayerRespawn.h>
 #include <Messages/NotifyRespawn.h>
 #include <Messages/PlayerLevelRequest.h>
@@ -46,6 +47,16 @@ void SendPlayerCellChanged(const Player* apPlayer) noexcept
     GameServer::Get()->SendToPlayers(notify, apPlayer);
 }
 
+// The player's game deletes its copies of the players it left behind only once the old cell unloads. Until then it ignores
+// spawns for them, so a player who follows into the new cell would stay invisible. Have it drop those copies right away.
+void SendRemovePlayerCopy(const Player* apPlayer, const entt::entity aCharacter) noexcept
+{
+    NotifyRemoveCharacter notify{};
+    notify.ServerId = World::ToInteger(aCharacter);
+
+    apPlayer->Send(notify);
+}
+
 void PlayerService::HandleGridCellShift(const PacketEvent<ShiftGridCellRequest>& acMessage) const noexcept
 {
     auto* pPlayer = acMessage.pPlayer;
@@ -75,6 +86,9 @@ void PlayerService::HandleGridCellShift(const PacketEvent<ShiftGridCellRequest>&
 
         if (!isInRange)
         {
+            if (characterComponent.IsPlayer())
+                SendRemovePlayerCopy(pPlayer, character);
+
             continue;
         }
 
@@ -95,6 +109,10 @@ void PlayerService::HandleExteriorCellEnter(const PacketEvent<EnterExteriorCellR
         auto entity = *pPlayer->GetCharacter();
 
         auto cell = CellIdComponent{message.CellId, message.WorldSpaceId, message.CurrentCoords};
+
+        // Players entering before our next movement update need to find the character in its new cell.
+        if (auto* pCellIdComponent = m_world.try_get<CellIdComponent>(entity))
+            *pCellIdComponent = cell;
 
         if (pPlayer->GetCellComponent())
         {
@@ -126,6 +144,9 @@ void PlayerService::HandleInteriorCellEnter(const PacketEvent<EnterInteriorCellR
 
         if (auto pCellIdComponent = m_world.try_get<CellIdComponent>(entity); pCellIdComponent)
         {
+            // Players entering before our next movement update need to find the character in its new cell.
+            *pCellIdComponent = cell;
+
             m_world.GetDispatcher().trigger(CharacterInteriorCellChangeEvent{pPlayer, entity, message.CellId});
         }
     }
@@ -139,7 +160,12 @@ void PlayerService::HandleInteriorCellEnter(const PacketEvent<EnterInteriorCellR
             continue;
 
         if (message.CellId != characterView.get<CellIdComponent>(character).Cell)
+        {
+            if (characterView.get<CharacterComponent>(character).IsPlayer())
+                SendRemovePlayerCopy(pPlayer, character);
+
             continue;
+        }
 
         CharacterSpawnRequest spawnMessage;
         CharacterService::Serialize(m_world, character, &spawnMessage);
